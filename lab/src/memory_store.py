@@ -33,6 +33,8 @@ _QUESTION_PREFIXES = (
     "mình đang ở đâu",
     "mình làm nghề gì",
     "đâu mới là",
+    "tóm tắt ngắn",
+    "tóm tắt về",
 )
 _NOISE_MARKERS = (
     "câu đùa",
@@ -57,9 +59,9 @@ _NEGATION_CLAUSE_MARKERS = (
     "không phải là ",
 )
 
-# Regex nhận diện từng nhóm thông tin ổn định từ văn bản tiếng Việt tự nhiên.
+# Regex tên người dùng: tránh bắt nhầm tên thú cưng (như "corgi tên Bơ").
 _NAME_PATTERN = re.compile(
-    r"(?:mình\s+tên(?:\s+là)?|tên(?:\s+mình)?(?:\s+là)?)\s+"
+    r"(?:mình\s+tên(?:\s+là)?|tên(?:\s+mình|\s+của\s+mình)?\s+là|(?:^|[:,])\s*tên)\s+"
     r"([A-ZÀ-ỸĐ][^\s,.;!?]*(?:\s+[A-ZÀ-ỸĐ][^\s,.;!?]*){0,3})"
 )
 _LOC_TRANSITION_PATTERN = re.compile(
@@ -72,27 +74,29 @@ _LOC_POSITIVE_PREFIX = re.compile(
     r"đang\s+ở|sống\s+ở|hiện\s+ở|nơi\s+ở\s+hiện\s+tại(?:\s+là)?|(?:^|\s)mình\s+ở)\s+",
     re.IGNORECASE,
 )
+# Regex nghề nghiệp: không khớp chữ "nghiệp" trong cụm "nghề nghiệp hiện tại".
 _PROF_PATTERN = re.compile(
     r"(?:chuyển\s+sang(?:\s+làm)?|đổi\s+sang|đang\s+làm|làm\s+nghề|"
-    r"nghề\s+nghiệp\s+hiện\s+tại(?:\s+vẫn)?(?:\s+là)?|"
-    r"nghề(?:\s+của\s+mình)?(?:\s+vẫn)?(?:\s+là)?|"
-    r"(?:^|\s)mình\s+làm|(?:\s|^)nghề)\s+"
+    r"nghề\s+nghiệp\s+hiện\s+tại(?:\s+vẫn)?\s+là|"
+    r"nghề(?:\s+của\s+mình)?(?:\s+vẫn)?\s+là|"
+    r"(?:^|\s)mình\s+làm|(?:^|[:,]\s*)nghề(?!\s+nghiệp))\s+"
     r"([A-Za-z0-9À-ỹĐđ][A-Za-z0-9À-ỹĐđ\s/+_-]{1,50}?)"
     r"(?=\s+(?:cho\s+startup|cho\s+một|nữa|chứ|với|để|nhé|nhưng|nếu)\b|[,.;!?]|$)",
     re.IGNORECASE,
 )
 _DRINK_PATTERN = re.compile(
-    r"(?:đồ\s+uống\s+yêu\s+thích(?:\s+của\s+mình)?(?:\s+là)?|mình\s+vẫn\s+uống|thích\s+uống)\s+"
+    r"(?:đồ\s+uống\s+yêu\s+thích(?:\s+của\s+mình)?\s+là|mình\s+vẫn\s+uống|thích\s+uống)\s+"
     r"([^.,;\n!?]+?)(?=\s+(?:như\s+cũ|nhưng|mỗi\s+ngày)\b|[,.;!?]|$)",
     re.IGNORECASE,
 )
 _FOOD_PATTERN = re.compile(
-    r"(?:món\s+ăn\s+yêu\s+thích(?:\s+của\s+mình)?(?:\s+là)?|thích\s+ăn)\s+"
+    r"(?:món\s+ăn\s+yêu\s+thích(?:\s+của\s+mình)?\s+là|thích\s+ăn)\s+"
     r"([^.,;\n!?]+?)(?=\s+(?:và\s+thấy|đúng\s+là)\b|[,.;!?]|$)",
     re.IGNORECASE,
 )
 _PET_PATTERN = re.compile(
-    r"(?:nuôi(?:\s+một)?(?:\s+bé|\s+con)?)\s+([^.,;\n!?]+?)(?=\s+(?:vì|nên|rất)\b|[,.;!?]|$)",
+    r"(?:mình\s+)?nuôi(?:\s+một)?(?:\s+bé|\s+con)?\s+"
+    r"([^.,;\n!?]+?)(?=\s+(?:vì|nên|rất)\b|[,.;!?]|$)",
     re.IGNORECASE,
 )
 
@@ -182,14 +186,16 @@ class UserProfileStore:
 
 
 def _is_question_sentence(sentence: str) -> bool:
-    """Kiểm tra câu có phải là câu hỏi hay không để tránh lưu nhầm câu hỏi thành fact."""
+    """Kiểm tra câu có phải là câu hỏi hoặc yêu cầu nhắc lại thông tin hay không."""
 
     lowered = sentence.casefold().strip()
     if not lowered or sentence.rstrip().endswith("?"):
         return True
     if any(lowered.startswith(prefix) for prefix in _QUESTION_PREFIXES):
         return True
-    if re.search(r"\b(?:phải không|là gì|ở đâu|như thế nào)\b", lowered):
+    if any(req in lowered for req in ("nhắc lại giúp", "nhắc lại style", "nhắc lại tên", "bạn thử nhớ")):
+        return True
+    if re.search(r"\b(?:phải không|là gì|tên gì|ở đâu|con gì|nghề gì|như thế nào|đâu mới là)\b", lowered):
         return True
     return False
 
@@ -294,21 +300,28 @@ def extract_profile_updates(message: str) -> dict[str, str]:
             if not any(m in clause_lower for m in _NOISE_MARKERS):
                 drink_match = _DRINK_PATTERN.search(clause)
                 if drink_match:
-                    updates["favorite_drink"] = normalize_text(drink_match.group(1))
+                    val = normalize_text(drink_match.group(1))
+                    if val and val.casefold() not in {"gì", "của mình", "nào"}:
+                        updates["favorite_drink"] = val
 
                 food_match = _FOOD_PATTERN.search(clause)
                 if food_match:
-                    updates["favorite_food"] = normalize_text(food_match.group(1))
+                    val = normalize_text(food_match.group(1))
+                    if val and val.casefold() not in {"gì", "của mình", "nào"}:
+                        updates["favorite_food"] = val
 
                 pet_match = _PET_PATTERN.search(clause)
                 if pet_match:
-                    updates["pet"] = normalize_text(pet_match.group(1))
+                    val = normalize_text(pet_match.group(1))
+                    if val and not val.casefold().startswith(("con gì", "gì")):
+                        updates["pet"] = val
 
-        # 3. Style trả lời mong muốn (chỉ lấy khi câu nêu yêu cầu cách trả lời tích cực).
+        # 3. Style trả lời mong muốn: bắt buộc có động từ mong muốn + từ khóa style/trả lời.
         if (
             any(k in sent_lower for k in ("trả lời", "style", "bullet", "giải thích"))
-            and any(k in sent_lower for k in ("muốn", "hãy", "thích", "ưu tiên", "style"))
+            and any(v in sent_lower for v in ("muốn", "hãy", "thích", "ưu tiên", "giữ"))
             and "không thích câu trả lời" not in sent_lower
+            and "thông tin ổn định gồm" not in sent_lower
         ):
             updates["response_style"] = sentence
 

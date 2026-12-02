@@ -58,10 +58,10 @@ def _merge_additive_value(existing: str, new_value: str) -> str:
         return existing
     if existing_norm in new_norm:
         return new_value
-    # Giữ tối đa 2 đoạn gần nhất để User.md không phình to quá mức.
+    # Giữ tối đa 3 đoạn gần nhất để không mất từ khóa style cốt lõi khi người dùng bổ sung ý.
     parts = [p.strip() for p in existing.split(" | ") if p.strip()]
     parts.append(new_value)
-    return " | ".join(parts[-2:])
+    return " | ".join(parts[-3:])
 
 
 class AdvancedAgent:
